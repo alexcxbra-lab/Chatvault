@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chatvault</title>
+<style>
+:root{--bg:#efeae2;--card:#fff;--ink:#111b21;--dim:#667781;--bar:#075e54;--go:#00a884;--mine:#d9fdd3}
+@media(prefers-color-scheme:dark){:root{--bg:#0b141a;--card:#1f2c34;--ink:#e9edef;--dim:#8696a0;--bar:#1f2c34;--go:#00a884;--mine:#005c4b}}
+*{box-sizing:border-box;margin:0}
+body{font:16px system-ui,sans-serif;background:var(--bg);color:var(--ink);height:100dvh;display:flex;flex-direction:column}
+header{background:var(--bar);color:#fff;padding:14px;display:flex;gap:12px;align-items:center}
+header b{flex:1;font-size:19px}
+button,input{font:inherit;border:0;border-radius:22px;padding:11px 16px}
+input{background:var(--card);color:var(--ink);min-width:0;flex:1}
+button{background:var(--go);color:#fff}
+header button{background:none;padding:4px}
+main{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:6px}
+footer,.row{display:flex;gap:6px;padding:8px}
+.chat{background:var(--card);border-radius:12px;padding:14px}
+small{display:block;color:var(--dim);font-size:12px}
+.msg{background:var(--card);padding:8px 11px;border-radius:12px;max-width:80%;align-self:flex-start;overflow-wrap:anywhere;white-space:pre-wrap}
+.mine{align-self:flex-end;background:var(--mine)}
+.money{font-size:26px;font-weight:700}
+#auth{margin:auto;width:min(320px,90%);display:grid;gap:10px;text-align:center}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="auth">
+ <h1>Chatvault</h1>
+ <input id="u" placeholder="Username" autocapitalize="off">
+ <input id="p" type="password" placeholder="Password (6 or more)">
+ <button id="login">Log in</button><button id="signup">Create account</button>
+ <small>Play money only. Nothing here is real cash.</small>
+</div>
+<header hidden><button id="back" hidden>←</button><b id="title"></b><span id="bal"></span><button id="own" hidden>👑</button><button id="out">Log out</button></header>
+<div class="row" id="find" hidden><input id="q" placeholder="Find a username" autocapitalize="off"><button id="go">Chat</button></div>
+<main hidden></main>
+<footer hidden><button id="cash" aria-label="Send money">💵</button><input id="text" placeholder="Message" maxlength="1000"><button id="send">Send</button></footer>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+firebase.initializeApp({apiKey:"AIzaSyBLdsvkV7iAQe_tp_J7T8Y0qvyWf8j6gwM",authDomain:"chatvault-ca9a6.firebaseapp.com",projectId:"chatvault-ca9a6",storageBucket:"chatvault-ca9a6.firebasestorage.app",messagingSenderId:"279727662491",appId:"1:279727662491:web:dfa03237e67b42d6752d3e"});
+const auth=firebase.auth(),db=firebase.firestore(),FV=firebase.firestore.FieldValue,$=s=>document.querySelector(s);
+const main=$('main');let me,myName,bal=0,chat=null,subs=[],msgSub=null;
+const el=(tag,cls,txt)=>{const e=document.createElement(tag);e.className=cls;e.textContent=txt;return e};
+const fail=e=>alert(e.message);
+const when=t=>t?t.toDate().toLocaleString([],{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'Sending…';
+function creds(){const n=$('#u').value.trim().toLowerCase();
+ if(!/^[a-z0-9]{3,16}$/.test(n))throw Error('Username: 3 to 16 letters or numbers');
+ return [n+'@chatvault.app',$('#p').value]}
+$('#login').onclick=async()=>{try{await auth.signInWithEmailAndPassword(...creds())}catch(e){fail(e)}};
+$('#signup').onclick=async()=>{try{await auth.createUserWithEmailAndPassword(...creds())}catch(e){fail(e)}};
+$('#out').onclick=()=>auth.signOut();
+
+auth.onAuthStateChanged(async user=>{
+ subs.forEach(f=>f());subs=[];if(msgSub)msgSub();chat=null;main.textContent='';
+ $('#auth').hidden=!!user;$('header').hidden=main.hidden=$('#find').hidden=!user;
+ $('footer').hidden=$('#back').hidden=true;
+ if(!user)return;
+ me=user.uid;myName=user.email.split('@')[0];
+ try{
+  const ref=db.doc('users/'+me);
+  if(!(await ref.get()).exists){
+   const b=db.batch();b.set(db.doc('names/'+myName),{uid:me});b.set(ref,{name:myName,balance:1000});await b.commit();
+  }
+  subs.push(ref.onSnapshot(s=>{bal=s.data().balance;$('#bal').textContent='$'+bal},fail));
+  subs.push(db.collection('chats').where('members','array-contains',me).onSnapshot(s=>{
+   list=s.docs.map(d=>({id:d.id,...d.data({serverTimestamps:'estimate'})})).sort((a,b)=>b.at.toMillis()-a.at.toMillis());
+   if(!chat)showList()},fail));
+  showList();
+  const admin=(await db.doc('admins/'+me).get()).exists;
+  $('#own').hidden=!admin;if(admin)runNpcs();
+ }catch(e){fail(e)}
+});
+let list=[];
+const other=c=>c.members.find(x=>x!==me);
+function showList(){
+ chat=null;if(msgSub)msgSub();msgSub=null;
+ $('#title').textContent=myName;$('footer').hidden=$('#back').hidden=true;$('#find').hidden=false;
+ main.textContent='';
+ if(!list.length)main.append(el('small','','No chats yet. Type a friend’s username above.'));
+ list.forEach(c=>{const d=el('button','chat',''),n=c.names[other(c)];
+  d.style.cssText='text-align:left;color:var(--ink);background:var(--card)';
+  d.append(el('b','',n),el('small','',c.last+' · '+when(c.at)));
+  d.onclick=()=>openChat(other(c),n);main.append(d)});
+}
+function openChat(uid,name){
+ chat={uid,name,id:[me,uid].sort().join('_')};
+ $('#title').textContent=name;$('footer').hidden=$('#back').hidden=false;$('#find').hidden=true;main.textContent='';
+ if(msgSub)msgSub();
+ // the chat document may not exist yet, reading its messages is still allowed
+ msgSub=db.collection('chats/'+chat.id+'/messages').orderBy('at').limitToLast(100).onSnapshot(s=>{
+  main.textContent='';
+  s.forEach(d=>{const m=d.data(),mine=m.from===me,b=el('div','msg'+(mine?' mine':''),'');
+   if(m.amount)b.append(el('small','',mine?'You sent':'You received'),el('div','money','$'+m.amount),el('small','',(d.metadata.hasPendingWrites?'Pending':'Completed')+' · Receipt '+d.id.slice(0,8)));
+   else b.append(el('div','',m.text));
+   b.append(el('small','',when(m.at)));main.append(b)});
+  main.scrollTop=main.scrollHeight},fail);
+}
+$('#back').onclick=showList;
+$('#go').onclick=async()=>{const n=$('#q').value.trim().toLowerCase();
+ if(!n||n===myName)return;
+ try{const s=await db.doc('names/'+n).get();if(!s.exists)return alert('No one has that username');
+  $('#q').value='';openChat(s.data().uid,n)}catch(e){fail(e)}};
+const send=(text,amount)=>sendAs(db,me,myName,chat,text,amount).catch(fail);
+function sendAs(db,me,myName,c,text,amount){
+ const b=db.batch(),chatRef=db.doc('chats/'+c.id),msg=chatRef.collection('messages').doc();
+ b.set(chatRef,{members:c.id.split('_'),names:{[me]:myName,[c.uid]:c.name},last:amount?'💵 $'+amount:text.slice(0,60),at:FV.serverTimestamp(),lastFrom:me});
+ b.set(msg,{from:me,to:c.uid,text,amount,at:FV.serverTimestamp()});
+ if(amount){const tag={lastChat:c.id,lastMsg:msg.id};
+  b.update(db.doc('users/'+me),{...tag,balance:FV.increment(-amount)});
+  b.update(db.doc('users/'+c.uid),{...tag,balance:FV.increment(amount)});}
+ return b.commit();
+}
+$('#send').onclick=()=>{const t=$('#text').value.trim();if(t){send(t,0);$('#text').value=''}};
+$('#text').onkeydown=e=>{if(e.key==='Enter')$('#send').click()};
+$('#cash').onclick=()=>{const v=prompt('How much to send to '+chat.name+'?');if(v===null)return;
+ const a=Number(v);
+ if(!Number.isInteger(a)||a<1||a>bal)return alert('Enter a whole number from 1 to '+bal);
+ send('',a)};
+
+// Owner only: NPCs are normal accounts that this phone plays
+const npcs={},busy=new Set();
+const pick=a=>a[Math.random()*a.length|0];
+const kinds={friendly:['heyy','haha true','how was ur day?','lol ok','im good wbu','ohh nice'],
+ greedy:['hey','u got any money?','im so broke rn','pls just 50, ill pay u back','why not :('],
+ scammer:['hi dear','i can double ur money today, send 100','trust me its safe','many ppl already got paid','hurry offer ends soon']};
+function runNpcs(){
+ subs.push(db.collection('npcs').onSnapshot(s=>s.docs.forEach(d=>startNpc(d.id,d.data())),fail));
+ const t=setInterval(coldMessage,120000);subs.push(()=>clearInterval(t));
+}
+async function startNpc(id,info){
+ if(npcs[id])return Object.assign(npcs[id],info);
+ const n=npcs[id]={...info};
+ try{
+  const app=firebase.apps.find(a=>a.name===id)||firebase.initializeApp(firebase.app().options,id);
+  await app.auth().signInWithEmailAndPassword(n.name+'@chatvault.app',n.pass);
+  n.db=app.firestore();
+  subs.push(n.db.collection('chats').where('members','array-contains',id).onSnapshot(s=>s.docs.forEach(d=>{
+   const c=d.data();
+   if(c.lastFrom===id||busy.has(id+d.id))return;
+   busy.add(id+d.id);
+   setTimeout(()=>reply(id,d.id,c).catch(console.warn).finally(()=>busy.delete(id+d.id)),4000+Math.random()*20000);
+  })));
+  subs.push(()=>delete npcs[id]);
+ }catch(e){delete npcs[id];console.warn(e)}
+}
+const typo=t=>Math.random()<.2&&t.length>4?t.slice(0,2)+t[3]+t[2]+t.slice(4):t;
+async function reply(id,cid,c){
+ const n=npcs[id],uid=c.members.find(x=>x!==id),to={id:cid,uid,name:c.names[uid]};
+ const m=(await n.db.collection('chats/'+cid+'/messages').orderBy('at').limitToLast(1).get()).docs[0].data();
+ let trust=(await db.doc('npcs/'+id).get()).data().trust?.[uid]||0,text=typo(pick(kinds[n.kind])),amount=0;
+ if(m.amount){trust+=m.amount/100;text=n.kind==='scammer'?'got it!! send more to unlock ur profit':'omg thank you 🙏'}
+ else if(/money|send|lend|borrow|loan/i.test(m.text)){
+  if(n.kind==='friendly'&&trust>=1){amount=50;trust-=.5;text=''}else text=pick(['sorry i cant rn','maybe later','i dont even know u like that'])}
+ await db.doc('npcs/'+id).set({trust:{[uid]:trust}},{merge:true});
+ await sendAs(n.db,id,n.name,to,text,amount);
+}
+async function coldMessage(){
+ const ids=Object.keys(npcs).filter(i=>npcs[i].db);if(!ids.length)return;
+ const id=pick(ids),n=npcs[id],players=(await db.collection('users').get()).docs.filter(d=>d.id!==me&&!npcs[d.id]);
+ if(!players.length)return;
+ const p=pick(players),cid=[id,p.id].sort().join('_');
+ const old=await n.db.collection('chats').where('members','array-contains',id).get();
+ if(old.docs.some(d=>d.id===cid))return;
+ const gift=n.kind==='friendly'&&Math.random()<.3;
+ await sendAs(n.db,id,n.name,{id:cid,uid:p.id,name:p.data().name},gift?'':pick(['hi, is this still your number?',kinds[n.kind][0],kinds[n.kind][1]]),gift?25:0);
+}
+async function addNpc(){
+ const name=(prompt('NPC username (3-16 letters or numbers)')||'').trim().toLowerCase();if(!name)return;
+ if(!/^[a-z0-9]{3,16}$/.test(name))return alert('Letters and numbers only, 3 to 16');
+ const kind=prompt('Type: friendly, greedy or scammer','friendly');if(!kinds[kind])return alert('Type one of the three');
+ const pass=crypto.randomUUID(),app=firebase.initializeApp(firebase.app().options,'new'+Date.now());
+ try{
+  const u=(await app.auth().createUserWithEmailAndPassword(name+'@chatvault.app',pass)).user,d=app.firestore(),b=d.batch();
+  b.set(d.doc('names/'+name),{uid:u.uid});b.set(d.doc('users/'+u.uid),{name,balance:1000});await b.commit();
+  await db.doc('npcs/'+u.uid).set({name,pass,kind});
+  await panel();
+ }catch(e){fail(e)}finally{app.delete()}
+}
+async function panel(){
+ chat={};if(msgSub)msgSub();msgSub=null;
+ $('#title').textContent='Owner panel';$('#back').hidden=false;$('#find').hidden=$('footer').hidden=true;
+ const [users,bots]=await Promise.all([db.collection('users').get(),db.collection('npcs').get()]);
+ const kind=Object.fromEntries(bots.docs.map(d=>[d.id,d.data().kind]));
+ main.textContent='';
+ const btn=(label,fn)=>{const b=el('button','',label);b.onclick=()=>Promise.resolve(fn()).catch(fail);return b};
+ main.append(btn('Add NPC',addNpc),el('small','','NPCs only reply while this app is open on your phone.'));
+ users.forEach(d=>{const u=d.data(),box=el('div','chat',''),row=el('div','row','');
+  box.append(el('b','',u.name+(kind[d.id]?' (NPC, '+kind[d.id]+')':' (real)')),el('small','','$'+u.balance+(u.frozen?', frozen':'')));
+  row.append(btn('Give/take',async()=>{const a=parseInt(prompt('Amount (use - to take)'),10);if(a){await d.ref.update({balance:Math.max(0,u.balance+a)});await panel()}}),
+   btn(u.frozen?'Unfreeze':'Freeze',async()=>{await d.ref.update({frozen:!u.frozen});await panel()}));
+  if(kind[d.id])row.append(btn('Type',async()=>{const k=prompt('friendly, greedy or scammer',kind[d.id]);if(kinds[k]){await db.doc('npcs/'+d.id).update({kind:k});await panel()}}));
+  box.append(row);main.append(box)});
+}
+$('#own').onclick=()=>panel().catch(fail);
+</script></body></html>
