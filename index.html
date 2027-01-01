@@ -38,6 +38,25 @@ nav span{display:block;font-size:20px}
 .photo{width:100%;border-radius:12px;margin-top:8px}
 textarea{font:inherit;width:100%;border:0;background:var(--bg);color:var(--ink);border-radius:12px;padding:10px}
 .chat .row{padding:8px 0 0;flex-wrap:wrap}
+
+/* tidy layout */
+main{width:100%;max-width:640px;margin:0 auto;padding:14px 12px;gap:12px}
+main>*{flex:none}
+header{padding:12px 14px;gap:8px}
+header b{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#find,footer{width:100%;max-width:640px;margin:0 auto}
+.chat{padding:16px;display:flex;flex-direction:column;gap:8px}
+.chat .row{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;padding:4px 0 0}
+.chat button,.chat input,.chat select{min-height:42px}
+.chat .pic{flex:none}
+.chat>.pic{width:80px;height:80px;align-self:center}
+main>b,.title{display:block;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim);margin-top:6px}
+details.chat{display:block}
+summary{cursor:pointer;font-weight:700}
+details>.chat{box-shadow:none;padding:10px 0 0}
+nav{padding:4px 2px calc(4px + env(safe-area-inset-bottom))}
+nav button{min-width:0;padding:4px 0;font-size:10px;overflow:hidden}
+nav button.on{background:var(--mine);border-radius:14px}
 </style></head><body>
 <div id="auth">
  <h1>Chatvault</h1>
@@ -50,7 +69,7 @@ textarea{font:inherit;width:100%;border:0;background:var(--bg);color:var(--ink);
 <div class="row" id="find" hidden><input id="q" placeholder="Find a username" autocapitalize="off"><button id="go">Chat</button></div>
 <main hidden></main>
 <footer hidden><button id="cash" aria-label="Send money">💵</button><input id="text" placeholder="Message" maxlength="1000"><button id="send">Send</button></footer>
-<nav hidden><button data-t="home"><span>🏠</span>Home</button><button data-t="msgs"><span>💬</span>Messages</button><button data-t="explore"><span>🔎</span>Explore</button><button data-t="notes"><span>🔔</span>Alerts</button><button data-t="me"><span>👤</span>Profile</button></nav>
+<nav hidden><button data-t="home"><span>🏠</span>Home</button><button data-t="msgs"><span>💬</span>Messages</button><button data-t="explore"><span>🔎</span>Explore</button><button data-t="market"><span>📈</span>Market</button><button data-t="notes"><span>🔔</span>Alerts</button><button data-t="me"><span>👤</span>Profile</button></nav>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -166,6 +185,8 @@ const awake=n=>{const h=new Date().getHours();return n.from===undefined||(n.from
 const dress=(n,id)=>n.db.doc('profiles/'+id).set({name:n.name,full:n.full,bio:n.bio,photo:avatar()},{merge:true});
 function runNpcs(){
  subs.push(db.collection('npcs').onSnapshot(s=>{s.docs.forEach(d=>startNpc(d.id,d.data()));Object.keys(npcs).filter(i=>!s.docs.some(d=>d.id===i)).forEach(stopNpc)},fail));
+ const e=setInterval(()=>economy().catch(console.warn),60000);subs.push(()=>clearInterval(e));
+ tick().catch(console.warn);const m=setInterval(()=>tick().catch(console.warn),60000);subs.push(()=>clearInterval(m));
  const a=setInterval(coldMessage,120000),b=setInterval(()=>Object.keys(npcs).forEach(check),30000);
  subs.push(()=>{clearInterval(a);clearInterval(b);Object.keys(npcs).forEach(stopNpc)});
 }
@@ -193,7 +214,8 @@ async function reply(id,cid,c){
  if(x=t.match(/my name is (\w+)/i)){mem.nick=x[1];text='nice to meet u '+x[1]}
  else if(x=t.match(/i (?:like|love) ([\w ]{2,30})/i)){mem.likes=x[1];text=x[1]===n.hobby?'no way, me too!':x[1]+'? nice. im more into '+(n.hobby||'music')}
  else if(m.amount){trust+=m.amount/100;text=n.kind==='scammer'?'got it! send more to unlock ur profit':'omg thank u 🙏'}
- else if(/money|lend|borrow|loan/i.test(t)){if(['friendly','helpful'].includes(n.kind)&&trust>=1){amount=50;trust-=.5;text=''}else text=pick(['sorry i cant rn','maybe later','i dont know u like that'])}
+ else if(SCAM.test(t))({text,amount}=await scam(id,uid,c.names[uid],info,mem));
+ else if(/money|lend|borrow|loan/i.test(t)){if((info.money==='generous'||['friendly','helpful'].includes(n.kind)&&info.money!=='miser')&&trust>=1){amount=50;trust-=.5;text=''}else text=pick(['sorry i cant rn','maybe later','i dont know u like that'])}
  else if(/your name|who (are|r) (you|u)/i.test(t))text='im '+(n.full||n.name);
  else if(/what.*(my name)/i.test(t))text=mem.nick?'ur '+mem.nick+', i remember':'u never told me';
  else if(/how (are|r) (you|u)/i.test(t))text=pick(['im good wbu','not bad, u?','tired lol, hbu']);
@@ -214,15 +236,16 @@ async function coldMessage(){
  await sendAs(n.db,id,n.name,{id:cid,uid:p.id,name:p.data().name},pick(['hi, is this still your number?','hey, u into '+(n.hobby||'music')+'?',kinds[n.kind][0]]),0);
 }
 let making=false;
-async function generate(count){
+async function generate(count,tier='working class'){
  if(making)return;making=true;
  try{for(let i=0;i<count;i++){
-  const who=identity(),name=(who.full.split(' ')[0]+(10+Math.random()*9990|0)).toLowerCase(),pass=crypto.randomUUID();
+  const who={...identity(),tier},star=tier==='celebrity'&&pick(STARS);if(star)[who.full,who.kind,who.bio,who.hobby]=star;const name=(who.full.split(' ')[0]+(10+Math.random()*9990|0)).toLowerCase(),pass=crypto.randomUUID();
   if((await db.doc('names/'+name).get()).exists){i--;continue}
   const app=firebase.initializeApp(firebase.app().options,'new'+Date.now()+i);
   try{const u=(await app.auth().createUserWithEmailAndPassword(name+'@chatvault.app',pass)).user,d=app.firestore(),b=d.batch();
    b.set(d.doc('names/'+name),{uid:u.uid});b.set(d.doc('users/'+u.uid),{name,balance:1000});await b.commit();
-   await dress({...who,name,db:d},u.uid);await db.doc('npcs/'+u.uid).set({...who,name,pass,active:true});
+   await dress({...who,name,db:d},u.uid);await db.doc('npcs/'+u.uid).set({...who,name,pass,active:true,money:pick(Object.keys(MONEY))});
+   const [lo,hi]=TIERS[tier];await db.doc('users/'+u.uid).update({balance:Math.floor(lo+Math.random()*(hi-lo))});
   }finally{await app.delete()}
  }}finally{making=false}
  await panel();
@@ -240,19 +263,26 @@ async function panel(){
  const bot=Object.fromEntries(bots.docs.map(d=>[d.id,d.data()]));
  main.textContent='';
  const num=el('input','','');num.type='number';num.min=1;num.max=10;num.value=3;
- main.append(card(button('Randomly generate NPC',()=>generate(1)),row(num,button('Generate many',()=>generate(Math.min(10,Math.max(1,parseInt(num.value)||1))))),el('small','',bots.size+' NPCs. They only reply while this app is open on your phone.')));
+ const tier=el('select','','');tier.style.cssText='font:inherit;padding:10px;border-radius:12px';Object.keys(TIERS).forEach(t=>tier.append(new Option(t,t)));tier.value='working class';
+ main.append(el('b','','World'),button('Businesses and suspicious activity',economyPanel),marketControls(),el('b','','Create NPCs'),card(tier,button('Randomly generate NPC',()=>generate(1,tier.value)),row(num,button('Generate many',()=>generate(Math.min(10,Math.max(1,parseInt(num.value)||1)),tier.value))),el('small','',bots.size+' NPCs. They only reply while this app is open on your phone.')));
+ const playerList=el('div','',''),botList=el('div','','');playerList.style.cssText=botList.style.cssText='display:grid;gap:8px';
+ main.append(el('b','','Players'),playerList,el('b','','NPCs (tap one to manage)'),botList);
  users.forEach(d=>{const u=d.data(),id=d.id,n=bot[id];
   const r=row(button('Give/take',async()=>{const a=parseInt(prompt('Amount (use - to take)'),10);if(a){await d.ref.update({balance:Math.max(0,u.balance+a)});await panel()}}),
    button(u.frozen?'Unfreeze':'Freeze',async()=>{await d.ref.update({frozen:!u.frozen});await panel()}));
-  const box=card(el('b','',u.name+(n?' (NPC)':' (real)')),el('small','',(n?(n.full||'')+', '+n.kind+(n.active===false?', off':'')+(n.from===undefined?'':', online '+n.from+':00 to '+n.to+':00')+'. ':'')+'$'+u.balance+(u.frozen?', frozen':'')),r);
+  const box=card(el('b','',u.name+(n?' (NPC)':' (real)')),el('small','',(n?(n.full||'')+', '+(n.tier?n.tier+', ':'')+(n.money?n.money+', ':'')+n.kind+(n.active===false?', off':'')+(n.from===undefined?'':', online '+n.from+':00 to '+n.to+':00')+'. ':'')+'$'+u.balance+(u.frozen?', frozen':'')),r);
   const ready=()=>{if(!npcs[id]?.db)throw Error('NPC is still signing in. Try again.');return npcs[id]};
   const change=async x=>{const a=ready();await db.doc('npcs/'+id).update(x);Object.assign(a,x);if(x.full||x.bio)await a.db.doc('profiles/'+id).set({full:a.full||a.name,bio:a.bio||''},{merge:true});await panel()};
+  r.append(button('Set balance',async()=>{const a=Number(prompt('New balance',u.balance));if(Number.isInteger(a)&&a>=0){await d.ref.update({balance:a});await panel()}}));
   if(n)r.append(button('Edit',async()=>{const full=prompt('Name',n.full||n.name);if(!full)return;const kind=prompt(Object.keys(kinds).join(', '),n.kind);if(!kinds[kind])return alert('Pick one of the listed personalities');const bio=prompt('Bio',n.bio||'');if(bio!==null)await change({full,kind,bio:bio.slice(0,160)})}),
    button(n.active===false?'Activate':'Deactivate',()=>change({active:n.active===false})),
+   button('Money style',()=>{const m=prompt(Object.keys(MONEY).join(', '),n.money||'saver');if(m in MONEY)return change({money:m})}),
+   button('Start business',async()=>{const name=(prompt('Business name')||'').trim().slice(0,30);if(!name)return;await db.doc('biz/'+id).set({name,type:pick(BIZ),cash:1000,level:1,staff:2,price:2,log:[],at:Date.now(),npc:true});await panel()}),
    button('Chats',()=>viewChats(id)),
    button('New identity',async()=>{if(!confirm('Give this NPC a new identity? The username stays.'))return;const a=ready(),w=identity();await db.doc('npcs/'+id).update({...w,mem:{}});Object.assign(a,w);await dress(a,id);await panel()}),
    button('Delete',async()=>{if(!confirm('Delete '+u.name+'?'))return;const a=ready(),b=db.batch();['npcs/'+id,'users/'+id,'profiles/'+id,'names/'+u.name].forEach(p=>b.delete(db.doc(p)));await b.commit();stopNpc(id);await a.app.auth().currentUser.delete();delete people[id];await panel()}));
-  main.append(box)});
+  const fold=el('details','chat',''),title=el('summary','',u.name+(n?' · NPC':' · player')+' · $'+u.balance);
+  box.firstChild.remove();fold.append(title,box);(n?botList:playerList).append(fold)});
 }
 $('#own').onclick=()=>panel().catch(fail);
 // stories: hidden by the database rules 24 hours after posting
@@ -270,6 +300,152 @@ async function story(d){
  if(mine)return watch(views,q=>{main.querySelectorAll('.seen').forEach(e=>e.remove());main.append(el('small','seen',q.size+' viewers'));q.forEach(v=>main.append(el('div','seen',v.data().name+' '+(v.data().reaction||''))))});
  await views.doc(me).set({name:myName},{merge:true});
  main.append(row(...['❤️','😂','😮','🔥'].map(r=>button(r,async()=>{await views.doc(me).set({name:myName,reaction:r});await note(s.uid,'story')}))));
+}
+// virtual stock market: the owner phone moves prices, the database rules check every trade
+// symbol: [name, sector, start price, volatility]
+const STOCKS={NOVA:['Nova Labs','Tech startup',80,.09],PIXL:['Pixel Forge','Gaming',120,.06],SWFT:['Swift Drop','Delivery',60,.04],THRD:['Thread House','Clothing',45,.035],
+ VOLT:['Volt Electronics','Electronics',200,.03],BUZZ:['Buzzly','Social media',150,.07],MRKT:['MarketHub','Marketplace',300,.025],MOON:['MoonByte','Speculative',20,.18]};
+const NEWS={good:['announces a huge partnership','beats its earnings forecast','launches a hit product','wins a major contract'],bad:['misses its earnings forecast','is hit by a data leak','loses its chief executive','faces a fraud inquiry']};
+const EVENTS={boom:['Consumer spending surges',.08],crash:['Market crash: panic selling everywhere',-.25],rates:['Interest rates jump',-.08],stimulus:['Stimulus package announced',.12]};
+const market0=()=>({p:Object.fromEntries(Object.entries(STOCKS).map(([s,v])=>[s,v[2]])),h:Object.fromEntries(Object.entries(STOCKS).map(([s,v])=>[s,[v[2]]])),mood:'calm',news:[],at:Date.now()});
+function step(m,shock=0){
+ if(Math.random()<.04)m.mood=pick(['bull','bear','calm','calm']);
+ if(!shock&&Math.random()<.008){const e=EVENTS[pick(Object.keys(EVENTS))];shock=e[1];m.news.unshift(e[0])}
+ const drift={bull:.006,bear:-.008,calm:-.001}[m.mood];
+ for(const [s,[name,,start,vol]] of Object.entries(STOCKS)){
+  let p=m.p[s];
+  if(!p){if(Math.random()<.003){p=Math.ceil(start/4);m.news.unshift(name+' restructures and returns to trading')}}
+  else{let move=drift+shock+(Math.random()*2-1)*vol;
+   if(Math.random()<.015){const good=Math.random()<.48;move+=(good?1:-1)*(.1+Math.random()*.25);m.news.unshift(name+' '+pick(NEWS[good?'good':'bad']))}
+   p=Math.min(100000,Math.round(p*(1+move)));
+   if(p<start*.08){p=0;m.news.unshift('COLLAPSE: '+name+' files for bankruptcy')}}
+  m.p[s]=p;m.h[s]=[...m.h[s],p].slice(-40);
+ }
+ m.news=m.news.slice(0,15);
+}
+// one step per minute, and up to 120 missed steps are caught up when the owner returns
+async function tick(shock=0,mood){
+ const ref=db.doc('market/main');
+ await db.runTransaction(async t=>{const d=await t.get(ref),m=d.exists?d.data():market0();
+  let n=Math.min(120,Math.floor((Date.now()-m.at)/60000));
+  if(!n&&!shock&&!mood&&d.exists)return;
+  while(n-->0)step(m);
+  if(mood)m.mood=mood;if(shock)step(m,shock);
+  m.at=Date.now();t.set(ref,m)});
+}
+function chart(h){const ns='http://www.w3.org/2000/svg',s=document.createElementNS(ns,'svg'),l=document.createElementNS(ns,'polyline'),max=Math.max(...h,1),min=Math.min(...h);
+ s.setAttribute('viewBox','0 0 100 40');s.setAttribute('preserveAspectRatio','none');s.style.cssText='width:100%;height:70px';
+ l.setAttribute('points',h.map((v,i)=>(i*100/Math.max(h.length-1,1))+','+(38-(v-min)/(max-min||1)*36)).join(' '));
+ l.setAttribute('fill','none');l.setAttribute('stroke',h.at(-1)>=h[0]?'#21c985':'#ff5470');l.setAttribute('stroke-width','1.2');s.append(l);return s}
+async function trade(sym,q){
+ const u=db.doc('users/'+me);
+ await db.runTransaction(async t=>{
+  const price=(await t.get(db.doc('market/main'))).data().p[sym],d=(await t.get(u)).data(),have=d.hold?.[sym]||0;
+  const fee=Math.floor(Math.abs(q)*price/100),balance=d.balance-q*price-fee;
+  if(q>0&&!price)throw Error('This company has collapsed');
+  if(balance<0)throw Error('Not enough money (includes the 1% fee)');
+  if(have+q<0)throw Error('You only own '+have);
+  t.update(u,{balance,['hold.'+sym]:have+q,lastTrade:{s:sym,q}});
+  t.set(db.collection('trades').doc(),{uid:me,name:myName,s:sym,q,price,at:FV.serverTimestamp()})});
+}
+function market(){
+ page('market','Market');const head=card(),stocks=el('div','',''),hist=el('div','','');
+ stocks.style.cssText=hist.style.cssText='display:grid;gap:10px;flex:none';main.append(head,stocks,hist);
+ let m,u;
+ const draw=()=>{if(!m||!u)return;
+  const hold=u.hold||{},value=Object.entries(hold).reduce((a,[s,q])=>a+q*(m.p[s]||0),0);
+  head.textContent='';head.append(el('div','money','$'+(u.balance+value)),el('small','','Cash $'+u.balance+' · Shares $'+value+' · '+m.mood.toUpperCase()+' market · 1% fee'),
+   el('small','','Play money only. Prices can fall to zero.'),el('b','','News'),...(m.news.length?m.news.slice(0,5).map(n=>el('small','',n)):[el('small','','No news yet.')]));
+  stocks.textContent='';
+  for(const [s,[name,sector]] of Object.entries(STOCKS)){
+   const p=m.p[s],h=m.h[s],prev=h.at(-2)??p,ch=prev?((p-prev)/prev*100).toFixed(1):0,trend=h[0]?Math.round((p-h[0])/h[0]*100):0;
+   const ask=sign=>async()=>{const q=Number(prompt((sign>0?'Buy':'Sell')+' how many '+s+' shares?'));if(Number.isInteger(q)&&q>0&&q<=10000)await trade(s,sign*q)};
+   stocks.append(card(el('b','',name+' ('+s+')  $'+p),el('small','',sector+' · last move '+ch+'% · you own '+(hold[s]||0)),chart(h),
+    el('small','','High $'+Math.max(...h)+' · Low $'+Math.min(...h)+' · Trend '+trend+'%'),el('small','',!p?'Report: bankrupt, shares are worthless.':trend>20?'Report: strong growth, but the price may be stretched.':trend<-20?'Report: in trouble and at risk of collapse.':'Report: steady for now.'),
+    row(button('Buy',ask(1)),button('Sell',ask(-1)))));
+  }
+ };
+ watch(db.doc('market/main'),d=>{m=d.data();if(m)draw();else{head.textContent='The market opens when the owner logs in.'}});
+ watch(db.doc('users/'+me),d=>{u=d.data();draw()});
+ watch(db.collection('trades').where('uid','==',me),q=>{hist.textContent='';hist.append(el('b','','Trade history'));
+  q.docs.map(d=>d.data({serverTimestamps:'estimate'})).sort((a,b)=>b.at-a.at).slice(0,20).forEach(t=>hist.append(card(el('small','',(t.q>0?'Bought ':'Sold ')+Math.abs(t.q)+' '+t.s+' at $'+t.price+' · '+when(t.at)))))});
+}
+// NPC wealth levels: [lowest, highest] starting balance
+const TIERS={'extremely poor':[0,50],poor:[50,300],'working class':[300,2000],'middle class':[2000,10000],'upper middle':[10000,60000],wealthy:[60000,500000],millionaire:[1e6,2e7],billionaire:[1e9,5e9],celebrity:[5e6,5e8]};
+const STARS=[['Zara Vale ⭐','dramatic','Singer. Sold out world tours.','music'],['Rico Santos ⭐','competitive','Football star. Number 10.','football'],['Victor Kane ⭐','arrogant','Billionaire founder.','business'],['Lulu Bright ⭐','friendly','Influencer and giver.','fashion'],['Edith Marlow ⭐','suspicious','Famous investor. Trusts nobody.','business']];
+function marketControls(){
+ const act=(shock,mood)=>async()=>{await tick(shock,mood);alert('Done')};
+ return card(el('b','','Market controls'),row(button('Crash',act(-.3,'bear')),button('Boom',act(.15,'bull')),button('Calm',act(0,'calm'))),
+  button('All trades',async()=>{const q=await db.collection('trades').orderBy('at','desc').limit(50).get();page('me','Trading activity');main.append(button('Back to owner panel',panel));q.forEach(d=>{const t=d.data();main.append(card(el('small','',t.name+(t.q>0?' bought ':' sold ')+Math.abs(t.q)+' '+t.s+' at $'+t.price+' · '+when(t.at))))})}));
+}
+// businesses, money personalities, scams and the bank owner
+const BIZ=['Clothing store','Electronics shop','Marketing agency','Social media company','Online marketplace','Tech startup','Gaming company','Delivery company','Entertainment','Digital services'];
+const MONEY={saver:.04,investor:.07,businessman:.06,celebrity:.15,gambler:.3,miser:.01,generous:.22,banker:.005};
+const ints=v=>{const n=Number(v);return Number.isInteger(n)&&n>0?n:0};
+// the player moves money between wallet and business, the rules check the totals match
+async function bizMove(fn){
+ const u=db.doc('users/'+me),b=db.doc('biz/'+me);
+ await db.runTransaction(async t=>{const a=(await t.get(u)).data(),s=await t.get(b),z=s.exists?s.data():null,[next,delta]=fn(z);
+  if(a.balance+delta<0)throw Error('Not enough money in your wallet');
+  if(next&&next.cash<0)throw Error('Not enough cash in the business');
+  if(delta)t.update(u,{balance:a.balance+delta,bizAt:FV.serverTimestamp()});
+  if(next)t.set(b,next);else t.delete(b)});
+}
+function business(){
+ page('me','My business');const box=el('div','','');box.style.cssText='display:grid;gap:10px';main.append(box);
+ watch(db.doc('users/'+me),d=>{const u=d.data();main.querySelector('.rep')?.remove();main.prepend(el('small','rep','Wallet $'+u.balance+' · Reputation '+(u.rep??100)))});
+ watch(db.doc('biz/'+me),d=>{box.textContent='';const z=d.data();
+  if(!z){const type=el('select','','');type.style.cssText='font:inherit;padding:10px;border-radius:12px';BIZ.forEach(t=>type.append(new Option(t,t)));
+   return box.append(card(type,el('small','','Starting capital is at least $500. Businesses can go bankrupt.'),button('Register business',async()=>{
+    const name=(prompt('Business name')||'').trim().slice(0,30),cash=ints(prompt('Starting capital (500 or more)'));if(!name||cash<500)return;
+    await bizMove(()=>[{name,type:type.value,cash,level:1,staff:1,price:2,log:[],at:Date.now()},-cash])})))}
+  const set=x=>bizMove(o=>[{...o,...x},0]);
+  box.append(card(el('b','',z.name+' ('+z.type+')'),el('div','money','$'+z.cash),el('small','','Level '+z.level+' · '+z.staff+' NPC staff ($60 each per day) · '+['','cheap','normal','premium'][z.price]+' prices'),
+   row(button('Invest',async()=>{const x=ints(prompt('Amount to invest'));if(x)await bizMove(o=>[{...o,cash:o.cash+x},-x])}),button('Withdraw',async()=>{const x=ints(prompt('Amount to withdraw'));if(x)await bizMove(o=>[{...o,cash:o.cash-x},x])}),
+    button('Hire',()=>z.staff<20&&set({staff:z.staff+1})),button('Fire',()=>z.staff>0&&set({staff:z.staff-1})),button('Prices',()=>set({price:z.price%3+1})),
+    button('Upgrade $1000',()=>bizMove(o=>[{...o,level:o.level+1,cash:o.cash-1000},0])),button('Sell / close',async()=>{if(confirm('Sell your business?'))await bizMove(o=>[null,o.cash+(o.level-1)*500])}))),
+   card(el('b','','Daily reports'),...(z.log.length?z.log.map(l=>el('small','',l)):[el('small','','First report comes in about 5 minutes.')])))});
+}
+// one business day every 5 minutes, run by the owner phone, with up to 48 missed days caught up
+async function economy(){
+ const all=(await db.collection('biz').get()).docs,rivals={};all.forEach(d=>rivals[d.data().type]=(rivals[d.data().type]||0)+1);
+ const bots=(await db.collection('npcs').get()).docs;
+ for(const d of all){let wages=0,dead=false;
+  await db.runTransaction(async t=>{wages=0;dead=false;const s=await t.get(d.ref);if(!s.exists)return;const z=s.data();let n=Math.floor((Date.now()-z.at)/300000);if(n<1)return;
+   for(n=Math.min(n,48);n>0&&!dead;n--){
+    const sales=Math.round((20+30*Math.sqrt(z.staff))*(.75+.25*z.level)*[0,1.4,1,.6][z.price]*[0,4,6,10][z.price]*(.3+Math.random()*1.4)/Math.sqrt(rivals[z.type])),cost=z.staff*60+z.level*80,hit=Math.random()<.05?300*z.level:0;
+    z.cash+=sales-cost-hit;wages+=z.staff*60;z.log=[(hit?'Setback! ':'')+'Sales $'+sales+', costs $'+(cost+hit),...z.log].slice(0,8);
+    if(z.npc&&z.cash>3000*z.level){z.cash-=1000;z.level++;z.staff++}
+    if(z.cash<0)dead=true}
+   z.at=Date.now();if(dead)t.delete(d.ref);else t.set(d.ref,z)});
+  if(wages&&bots.length)await db.doc('users/'+pick(bots).id).update({balance:FV.increment(wages)}).catch(()=>{});
+ }
+ // money habits, and now and then one NPC scams another
+ for(const b of bots){const s=b.data().money;if(!['celebrity','gambler'].includes(s)||Math.random()>.1)continue;
+  const ref=db.doc('users/'+b.id),u=(await ref.get()).data();if(u)await ref.update({balance:Math.floor(u.balance*(s==='gambler'?.8+Math.random()*.4:.98))})}
+ if(bots.length>1&&Math.random()<.05){const a=pick(bots),v=pick(bots);if(a.id!==v.id&&Math.random()<(MONEY[v.data().money]||.1)){
+  const ref=db.doc('users/'+v.id),x=Math.floor(((await ref.get()).data()?.balance||0)*.05);
+  if(x){await ref.update({balance:FV.increment(-x)});await db.doc('users/'+a.id).update({balance:FV.increment(x)});await db.collection('cases').add({text:a.data().name+' scammed '+v.data().name+' out of $'+x,at:Date.now()})}}}
+ // lift restrictions that have run out
+ (await db.collection('users').where('until','>',0).get()).forEach(d=>{if(d.data().until<Date.now())d.ref.update({frozen:false,until:0})});
+}
+const SCAM=/double|invest|guaranteed|prize|lottery|send me|urgent|password|giveaway/i;
+// returns the NPC reply to a suspicious message
+async function scam(npcId,uid,name,info,mem){
+ const u=(await db.doc('users/'+npcId).get()).data(),rich=u.balance>=1e6?4:u.balance>=60000?2:1;
+ if(Date.now()-(mem.fooled||0)>864e5&&Math.random()<(MONEY[info.money]||.1)/rich){mem.fooled=Date.now();const amount=Math.min(500,Math.floor(u.balance*.05));
+  if(amount)return {text:'ok.. dont make me regret this',amount}}
+ const ref=db.doc('users/'+uid),p=(await ref.get()).data(),tries=(p.tries||0)+1,caught=tries>=3&&Math.random()<.12;
+ await ref.update({tries:caught?0:tries,rep:Math.max(0,(p.rep??100)-(caught?20:2)),...(caught?{frozen:true,until:Date.now()+6e5}:{})});
+ await db.collection('cases').add({text:name+' tried a suspicious pitch on '+info.name+(caught?'. Bank owner froze the account for 10 minutes':''),at:Date.now()});
+ if(caught)await note(uid,'bank');
+ return {text:pick(['nice try. im reporting this','this smells like a scam','no chance','blocked and noted']),amount:0};
+}
+async function economyPanel(){
+ page('me','Economy');main.append(button('Back to owner panel',panel));
+ const [b,c]=await Promise.all([db.collection('biz').get(),db.collection('cases').orderBy('at','desc').limit(30).get()]);
+ main.append(el('b','','Businesses'),...b.docs.map(d=>{const z=d.data();return card(el('small','',z.name+' ('+z.type+')'+(z.npc?', NPC':', player')+': $'+z.cash+', level '+z.level+', '+z.staff+' staff'))}),
+  el('b','','Suspicious activity'),...c.docs.map(d=>card(el('small','',d.data().text))));
 }
 // social features
 let tabs=[],people={};
@@ -293,6 +469,7 @@ async function initProfile(){
 function page(t,title){tabOff();if(msgSub)msgSub();msgSub=null;chat={};mark(t);main.textContent='';$('#title').textContent=title;
  $('nav').hidden=false;$('#find').hidden=$('footer').hidden=$('#back').hidden=true;}
 function go(t){
+ if(t==='market')return market();
  if(t==='msgs')return showList();
  if(t==='me')return profile(me,myName);
  if(t==='home'){
@@ -315,7 +492,7 @@ function go(t){
  if(t==='notes'){
   page(t,'Notifications');
   watch(db.collection('notes').where('to','==',me),s=>{main.textContent='';if(s.empty)return empty('Nothing new yet.');
-   s.docs.map(d=>d.data({serverTimestamps:'estimate'})).sort((a,b)=>b.at-a.at).slice(0,50).forEach(n=>main.append(card(who(n.from,n.name),el('small','',({like:'liked your post',comment:'commented on your post',follow:'followed you',story:'reacted to your story'}[n.type]||'')+' · '+when(n.at)))))});
+   s.docs.map(d=>d.data({serverTimestamps:'estimate'})).sort((a,b)=>b.at-a.at).slice(0,50).forEach(n=>main.append(card(who(n.from,n.name),el('small','',({like:'liked your post',comment:'commented on your post',follow:'followed you',story:'reacted to your story',bank:'(bank owner) froze your account for 10 minutes over suspicious activity'}[n.type]||'')+' · '+when(n.at)))))});
  }
 }
 function post(d,full){
@@ -343,7 +520,7 @@ async function profile(uid,name){
  head.append(uid===me?row(
   button('Change photo',async()=>save({photo:await photo(200)})),
   button('Edit bio',async()=>{const b=prompt('Your bio',p.bio||'');if(b!==null)await save({bio:b.slice(0,160)})}),
-  button('Wallet',wallet),
+  button('Wallet',wallet),button('My business',business),
   button('Light / dark',()=>{const e=document.documentElement;e.dataset.theme=e.dataset.theme==='dark'?'light':'dark';try{localStorage.theme=e.dataset.theme}catch{}})
  ):row(button(mine?'Unfollow':'Follow',async()=>{if(mine)await f.delete();else{await f.set({from:me,to:uid});await note(uid,'follow')}await profile(uid,name)}),button('Message',()=>openChat(uid,name))));
  main.append(head);
