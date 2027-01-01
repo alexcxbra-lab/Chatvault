@@ -22,6 +22,22 @@ small{display:block;color:var(--dim);font-size:12px}
 .money{font-size:26px;font-weight:700}
 #auth{margin:auto;width:min(320px,90%);display:grid;gap:10px;text-align:center}
 [hidden]{display:none!important}
+
+:root{--bg:#f3f4fc;--card:#fff;--ink:#14163a;--dim:#6b6f95;--bar:#1b1f4b;--go:#6d4aff;--mine:#e4dcff}
+:root[data-theme=dark]{--bg:#0b0d24;--card:#171a3d;--ink:#eef0ff;--dim:#9a9ec8;--bar:#12153a;--mine:#3b2a8c}
+header,#auth button,.grad{background:linear-gradient(110deg,var(--bar),#4b35c4 75%,#c052a8);color:#fff}
+header button{background:none}
+.chat{box-shadow:0 3px 14px #2a1e7a1f;border-radius:18px;animation:up .25s;flex:none}
+@keyframes up{from{opacity:0;transform:translateY(6px)}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+nav{display:flex;background:var(--card);padding:6px}
+nav button{flex:1;background:none;color:var(--dim);font-size:11px;padding:4px}
+nav button.on{color:var(--go);font-weight:700}
+nav span{display:block;font-size:20px}
+.pic{width:40px;height:40px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-right:8px;background:var(--mine)}
+.photo{width:100%;border-radius:12px;margin-top:8px}
+textarea{font:inherit;width:100%;border:0;background:var(--bg);color:var(--ink);border-radius:12px;padding:10px}
+.chat .row{padding:8px 0 0;flex-wrap:wrap}
 </style></head><body>
 <div id="auth">
  <h1>Chatvault</h1>
@@ -34,6 +50,7 @@ small{display:block;color:var(--dim);font-size:12px}
 <div class="row" id="find" hidden><input id="q" placeholder="Find a username" autocapitalize="off"><button id="go">Chat</button></div>
 <main hidden></main>
 <footer hidden><button id="cash" aria-label="Send money">💵</button><input id="text" placeholder="Message" maxlength="1000"><button id="send">Send</button></footer>
+<nav hidden><button data-t="home"><span>🏠</span>Home</button><button data-t="msgs"><span>💬</span>Messages</button><button data-t="explore"><span>🔎</span>Explore</button><button data-t="notes"><span>🔔</span>Alerts</button><button data-t="me"><span>👤</span>Profile</button></nav>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -54,7 +71,7 @@ $('#out').onclick=()=>auth.signOut();
 auth.onAuthStateChanged(async user=>{
  subs.forEach(f=>f());subs=[];if(msgSub)msgSub();chat=null;main.textContent='';
  $('#auth').hidden=!!user;$('header').hidden=main.hidden=$('#find').hidden=!user;
- $('footer').hidden=$('#back').hidden=true;
+ $('footer').hidden=$('#back').hidden=true;$('nav').hidden=!user;tabOff();
  if(!user)return;
  me=user.uid;myName=user.email.split('@')[0];
  try{
@@ -66,7 +83,7 @@ auth.onAuthStateChanged(async user=>{
   subs.push(db.collection('chats').where('members','array-contains',me).onSnapshot(s=>{
    list=s.docs.map(d=>({id:d.id,...d.data({serverTimestamps:'estimate'})})).sort((a,b)=>b.at.toMillis()-a.at.toMillis());
    if(!chat)showList()},fail));
-  showList();
+  await initProfile();go('home');
   const admin=(await db.doc('admins/'+me).get()).exists;
   $('#own').hidden=!admin;if(admin)runNpcs();
  }catch(e){fail(e)}
@@ -74,7 +91,7 @@ auth.onAuthStateChanged(async user=>{
 let list=[];
 const other=c=>c.members.find(x=>x!==me);
 function showList(){
- chat=null;if(msgSub)msgSub();msgSub=null;
+ tabOff();mark('msgs');$('nav').hidden=false;chat=null;if(msgSub)msgSub();msgSub=null;
  $('#title').textContent=myName;$('footer').hidden=$('#back').hidden=true;$('#find').hidden=false;
  main.textContent='';
  if(!list.length)main.append(el('small','','No chats yet. Type a friend’s username above.'));
@@ -84,6 +101,7 @@ function showList(){
   d.onclick=()=>openChat(other(c),n);main.append(d)});
 }
 function openChat(uid,name){
+ tabOff();$('nav').hidden=true;
  chat={uid,name,id:[me,uid].sort().join('_')};
  $('#title').textContent=name;$('footer').hidden=$('#back').hidden=false;$('#find').hidden=true;main.textContent='';
  if(msgSub)msgSub();
@@ -135,6 +153,7 @@ async function startNpc(id,info){
   const app=firebase.apps.find(a=>a.name===id)||firebase.initializeApp(firebase.app().options,id);
   await app.auth().signInWithEmailAndPassword(n.name+'@chatvault.app',n.pass);
   n.db=app.firestore();
+  await n.db.doc('profiles/'+id).set({name:n.name},{merge:true});
   subs.push(n.db.collection('chats').where('members','array-contains',id).onSnapshot(s=>s.docs.forEach(d=>{
    const c=d.data();
    if(c.lastFrom===id||busy.has(id+d.id))return;
@@ -144,11 +163,22 @@ async function startNpc(id,info){
   subs.push(()=>delete npcs[id]);
  }catch(e){delete npcs[id];console.warn(e)}
 }
-const typo=t=>Math.random()<.2&&t.length>4?t.slice(0,2)+t[3]+t[2]+t.slice(4):t;
+// rare typo: drop one letter from one long word
+const typo=t=>Math.random()<.08?t.replace(/\b(\w{2})\w(\w{2,})\b/,'$1$2'):t;
+const answers=[
+ [/your name|who (are|r) (you|u)|who is this/i,n=>['im '+n,'its '+n+' lol','u dont know me? im '+n]],
+ [/how (are|r) (you|u)|how.?s it going|how (you|u) doing/i,()=>['im good wbu','not bad, u?','tired lol, hbu']],
+ [/where .*(you|u)/i,()=>['at home rn','not telling u that lol','in town, why?']],
+ [/what.*(doing|up to)|wyd/i,()=>['nothing much, u?','just chilling','eating lol']],
+ [/how old|your age/i,()=>['why u asking lol','guess']],
+ [/(are|r) (you|u).*(real|bot|npc)|^(bot|npc)\??$/i,()=>['lol what','are YOU real?','bro im typing to u']],
+ [/^(hi+|hey+|hello|sup|yo)\b/i,()=>['heyy','hi, who is this?','yo']],
+ [/\b(bye|gtg|goodnight|gn)\b/i,()=>['ok bye','ttyl','gn']]];
+const say=(n,t)=>{const a=answers.find(x=>x[0].test(t.trim()));return typo(pick(a?a[1](n.name):kinds[n.kind]))};
 async function reply(id,cid,c){
  const n=npcs[id],uid=c.members.find(x=>x!==id),to={id:cid,uid,name:c.names[uid]};
  const m=(await n.db.collection('chats/'+cid+'/messages').orderBy('at').limitToLast(1).get()).docs[0].data();
- let trust=(await db.doc('npcs/'+id).get()).data().trust?.[uid]||0,text=typo(pick(kinds[n.kind])),amount=0;
+ let trust=(await db.doc('npcs/'+id).get()).data().trust?.[uid]||0,text=say(n,m.text),amount=0;
  if(m.amount){trust+=m.amount/100;text=n.kind==='scammer'?'got it!! send more to unlock ur profit':'omg thank you 🙏'}
  else if(/money|send|lend|borrow|loan/i.test(m.text)){
   if(n.kind==='friendly'&&trust>=1){amount=50;trust-=.5;text=''}else text=pick(['sorry i cant rn','maybe later','i dont even know u like that'])}
@@ -178,6 +208,7 @@ async function addNpc(){
  }catch(e){fail(e)}finally{app.delete()}
 }
 async function panel(){
+ tabOff();
  chat={};if(msgSub)msgSub();msgSub=null;
  $('#title').textContent='Owner panel';$('#back').hidden=false;$('#find').hidden=$('footer').hidden=true;
  const [users,bots]=await Promise.all([db.collection('users').get(),db.collection('npcs').get()]);
@@ -193,4 +224,88 @@ async function panel(){
   box.append(row);main.append(box)});
 }
 $('#own').onclick=()=>panel().catch(fail);
+
+// social features
+let tabs=[],people={};
+const tabOff=()=>{tabs.forEach(f=>f());tabs=[]};
+const mark=t=>document.querySelectorAll('nav button').forEach(b=>b.className=b.dataset.t===t?'on':'');
+const button=(label,fn,cls='')=>{const b=el('button',cls,label);b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){fail(e)}b.disabled=false};return b};
+const card=(...k)=>{const d=el('div','chat','');d.append(...k);return d};
+const row=(...k)=>{const d=el('div','row','');d.append(...k);return d};
+const image=(src,cls)=>{const i=el('img',cls,'');if(src?.startsWith('data:image/'))i.src=src;i.alt='';return i};
+const who=(uid,name)=>{const d=el('div','','');d.append(image(people[uid]?.photo,'pic'),el('b','',name));d.onclick=()=>profile(uid,name);return d};
+const empty=t=>main.append(el('small','',t));
+const watch=(q,fn)=>tabs.push(q.onSnapshot(fn,fail));
+const note=(to,type)=>to===me?0:db.collection('notes').add({to,from:me,name:myName,type,at:FV.serverTimestamp()});
+function photo(size){return new Promise((ok,no)=>{const f=el('input','','');f.type='file';f.accept='image/*';
+ f.onchange=()=>{const i=new Image();i.onload=()=>{const k=Math.min(1,size/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=i.width*k;c.height=i.height*k;c.getContext('2d').drawImage(i,0,0,c.width,c.height);ok(c.toDataURL('image/jpeg',.65))};i.onerror=()=>no(Error('Could not read that photo'));i.src=URL.createObjectURL(f.files[0])};f.click()})}
+async function initProfile(){
+ await db.doc('profiles/'+me).set({name:myName},{merge:true});
+ subs.push(db.collection('profiles').onSnapshot(s=>s.forEach(d=>people[d.id]=d.data()),fail));
+ (await db.collection('profiles').get()).forEach(d=>people[d.id]=d.data());
+}
+function page(t,title){tabOff();if(msgSub)msgSub();msgSub=null;chat={};mark(t);main.textContent='';$('#title').textContent=title;
+ $('nav').hidden=false;$('#find').hidden=$('footer').hidden=$('#back').hidden=true;}
+function go(t){
+ if(t==='msgs')return showList();
+ if(t==='me')return profile(me,myName);
+ if(t==='home'){
+  page(t,'Chatvault');let img='';
+  const box=el('textarea','','');box.placeholder='Share something';box.maxLength=1000;
+  const add=button('Add photo',async()=>{img=await photo(800);add.textContent='Photo added'});
+  const feed=el('div','','');feed.style.cssText='display:grid;gap:10px';feed.textContent='Loading…';
+  main.append(card(box,row(add,button('Post',async()=>{const text=box.value.trim();if(!text&&!img)return;
+   await db.collection('posts').add({uid:me,name:myName,text,img,likes:[],at:FV.serverTimestamp()});box.value=img='';add.textContent='Add photo'}))),feed);
+  watch(db.collection('posts').orderBy('at','desc').limit(30),s=>{feed.textContent=s.empty?'No posts yet. Write the first one.':'';s.forEach(d=>feed.append(post(d)))});
+ }
+ if(t==='explore'){
+  page(t,'Explore');const q=el('input','','');q.placeholder='Search usernames';q.style.flex='none';const out=el('div','','');out.style.cssText='display:grid;gap:10px';main.append(q,out);
+  const draw=()=>{out.textContent='';Object.entries(people).filter(([id,p])=>id!==me&&p.name.includes(q.value.toLowerCase())).slice(0,30).forEach(([id,p])=>out.append(card(who(id,p.name),el('small','',p.bio||''))));if(!out.firstChild)out.textContent='No one found.'};
+  q.oninput=draw;draw();
+ }
+ if(t==='notes'){
+  page(t,'Notifications');
+  watch(db.collection('notes').where('to','==',me),s=>{main.textContent='';if(s.empty)return empty('Nothing new yet.');
+   s.docs.map(d=>d.data({serverTimestamps:'estimate'})).sort((a,b)=>b.at-a.at).slice(0,50).forEach(n=>main.append(card(who(n.from,n.name),el('small','',({like:'liked your post',comment:'commented on your post',follow:'followed you'}[n.type]||'')+' · '+when(n.at)))))});
+ }
+}
+function post(d,full){
+ const p=d.data({serverTimestamps:'estimate'}),liked=p.likes.includes(me);
+ const c=card(who(p.uid,p.name),el('small','',when(p.at)),el('div','',p.text));
+ if(p.img)c.append(image(p.img,'photo'));
+ const r=row(button((liked?'💜 ':'🤍 ')+p.likes.length,async()=>{await d.ref.update({likes:liked?FV.arrayRemove(me):FV.arrayUnion(me)});if(!liked)await note(p.uid,'like');if(full)comments(d.ref)}));
+ if(!full)r.append(button('Comment',()=>comments(d.ref)));
+ if(p.uid===me)r.append(button('Delete',async()=>{if(confirm('Delete this post?')){await d.ref.delete();if(full)go('home')}}));
+ c.append(r);return c;
+}
+async function comments(ref){
+ const d=await ref.get();page('home','Comments');
+ const list=el('div','','');list.style.cssText='display:grid;gap:8px';
+ const box=el('textarea','','');box.placeholder='Write a comment';box.maxLength=500;
+ main.append(post(d,true),list,box,button('Send comment',async()=>{const text=box.value.trim();if(!text)return;await ref.collection('comments').add({uid:me,name:myName,text,at:FV.serverTimestamp()});box.value='';await note(d.data().uid,'comment')}));
+ watch(ref.collection('comments').orderBy('at'),s=>{list.textContent=s.empty?'No comments yet.':'';s.forEach(x=>{const m=x.data();list.append(card(who(m.uid,m.name),el('div','',m.text)))})});
+}
+async function profile(uid,name){
+ page(uid===me?'me':'explore',name);
+ const [fans,following,posts]=await Promise.all([db.collection('follows').where('to','==',uid).get(),db.collection('follows').where('from','==',uid).get(),db.collection('posts').where('uid','==',uid).get()]);
+ const p=people[uid]||{},f=db.doc('follows/'+me+'_'+uid),mine=fans.docs.some(d=>d.data().from===me);
+ const head=card(image(p.photo,'pic'),el('b','',name),el('div','',p.bio||''),el('small','',fans.size+' followers, '+following.size+' following, '+posts.size+' posts'));
+ const save=async x=>{await db.doc('profiles/'+me).set(x,{merge:true});people[me]={...people[me],...x};await profile(me,myName)};
+ head.append(uid===me?row(
+  button('Change photo',async()=>save({photo:await photo(200)})),
+  button('Edit bio',async()=>{const b=prompt('Your bio',p.bio||'');if(b!==null)await save({bio:b.slice(0,160)})}),
+  button('Wallet',wallet),
+  button('Light / dark',()=>{const e=document.documentElement;e.dataset.theme=e.dataset.theme==='dark'?'light':'dark';try{localStorage.theme=e.dataset.theme}catch{}})
+ ):row(button(mine?'Unfollow':'Follow',async()=>{if(mine)await f.delete();else{await f.set({from:me,to:uid});await note(uid,'follow')}await profile(uid,name)}),button('Message',()=>openChat(uid,name))));
+ main.append(head);
+ posts.docs.sort((a,b)=>b.data().at-a.data().at).forEach(d=>main.append(post(d)));
+}
+async function wallet(){
+ page('me','Wallet');main.append(card(el('div','money','$'+bal),el('small','','Play money only. It is not real cash.')));
+ const all=(await Promise.all(list.map(async c=>(await db.collection('chats/'+c.id+'/messages').where('amount','>',0).get()).docs.map(d=>({...d.data(),other:c.names[other(c)]}))))).flat().sort((a,b)=>b.at-a.at);
+ if(!all.length)empty('No transfers yet.');
+ all.forEach(m=>main.append(card(el('b','',(m.from===me?'- $':'+ $')+m.amount),el('small','',(m.from===me?'To ':'From ')+m.other+' · '+when(m.at)))));
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>go(b.dataset.t));
+try{document.documentElement.dataset.theme=localStorage.theme||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light')}catch{}
 </script></body></html>
