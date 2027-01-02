@@ -186,6 +186,8 @@ const dress=(n,id)=>n.db.doc('profiles/'+id).set({name:n.name,full:n.full,bio:n.
 function runNpcs(){
  subs.push(db.collection('npcs').onSnapshot(s=>{s.docs.forEach(d=>startNpc(d.id,d.data()));Object.keys(npcs).filter(i=>!s.docs.some(d=>d.id===i)).forEach(stopNpc)},fail));
  const e=setInterval(()=>economy().catch(console.warn),60000);subs.push(()=>clearInterval(e));
+ const s=setInterval(()=>{npcSocial().catch(console.warn);bankDay().catch(console.warn)},45000);subs.push(()=>clearInterval(s));
+ subs.push(db.collection('requests').onSnapshot(q=>q.forEach(d=>serve(d.ref).catch(console.warn))));
  tick().catch(console.warn);const m=setInterval(()=>tick().catch(console.warn),60000);subs.push(()=>clearInterval(m));
  const a=setInterval(coldMessage,120000),b=setInterval(()=>Object.keys(npcs).forEach(check),30000);
  subs.push(()=>{clearInterval(a);clearInterval(b);Object.keys(npcs).forEach(stopNpc)});
@@ -210,6 +212,7 @@ async function reply(id,cid,c){
  const uid=c.members.find(x=>x!==id),m=(await n.db.collection('chats/'+cid+'/messages').orderBy('at').limitToLast(1).get()).docs[0].data();
  if(m.from===id)return;
  const info=(await db.doc('npcs/'+id).get()).data(),mem=info.mem?.[uid]||{said:[]},t=m.text.trim();
+ if((mem.rel||0)<=-8)return;
  let trust=info.trust?.[uid]||0,text,amount=0,x;
  if(x=t.match(/my name is (\w+)/i)){mem.nick=x[1];text='nice to meet u '+x[1]}
  else if(x=t.match(/i (?:like|love) ([\w ]{2,30})/i)){mem.likes=x[1];text=x[1]===n.hobby?'no way, me too!':x[1]+'? nice. im more into '+(n.hobby||'music')}
@@ -223,6 +226,8 @@ async function reply(id,cid,c){
  else if(/hobb|do (you|u) like|into/i.test(t))text='i really like '+(n.hobby||'music')+', u?';
  else{const lines=[...kinds[n.kind],'u into '+(n.hobby||'music')+'?'];if(mem.likes)lines.push('still into '+mem.likes+'?');if(mem.nick)lines.push('what else is new, '+mem.nick+'?');
   text=pick(lines.filter(l=>!mem.said.includes(l)))||pick(lines)}
+ mem.rel=(mem.rel||0)+(SCAM.test(t)?-4:m.amount?Math.min(5,1+m.amount/100):1);
+ await db.doc('rel/'+uid).set({[n.name]:Math.round(mem.rel)},{merge:true});
  mem.said=[...mem.said,text].slice(-3);
  await db.doc('npcs/'+id).set({trust:{[uid]:trust},mem:{[uid]:mem}},{merge:true});
  await sendAs(n.db,id,n.name,{id:cid,uid,name:c.names[uid]},typo(text),amount);
@@ -313,6 +318,7 @@ function step(m,shock=0){
  if(!shock&&Math.random()<.008){const e=EVENTS[pick(Object.keys(EVENTS))];shock=e[1];m.news.unshift(e[0])}
  const drift={bull:.006,bear:-.008,calm:-.001}[m.mood];
  for(const [s,[name,,start,vol]] of Object.entries(STOCKS)){
+  if(!(s in m.p)){m.p[s]=start;m.h[s]=[start];continue}
   let p=m.p[s];
   if(!p){if(Math.random()<.003){p=Math.ceil(start/4);m.news.unshift(name+' restructures and returns to trading')}}
   else{let move=drift+shock+(Math.random()*2-1)*vol;
@@ -321,7 +327,8 @@ function step(m,shock=0){
    if(p<start*.08){p=0;m.news.unshift('COLLAPSE: '+name+' files for bankruptcy')}}
   m.p[s]=p;m.h[s]=[...m.h[s],p].slice(-40);
  }
- m.news=m.news.slice(0,15);
+ m.prop=Math.min(3,Math.max(.5,(m.prop||1)*(1+drift/3+shock*.3+(Math.random()-.5)*.006)));
+ m.news=m.news.slice(0,30);
 }
 // one step per minute, and up to 120 missed steps are caught up when the owner returns
 async function tick(shock=0,mood){
@@ -358,7 +365,7 @@ function market(){
    el('small','','Play money only. Prices can fall to zero.'),el('b','','News'),...(m.news.length?m.news.slice(0,5).map(n=>el('small','',n)):[el('small','','No news yet.')]));
   stocks.textContent='';
   for(const [s,[name,sector]] of Object.entries(STOCKS)){
-   const p=m.p[s],h=m.h[s],prev=h.at(-2)??p,ch=prev?((p-prev)/prev*100).toFixed(1):0,trend=h[0]?Math.round((p-h[0])/h[0]*100):0;
+   const p=m.p[s],h=m.h[s];if(p===undefined)continue;const prev=h.at(-2)??p,ch=prev?((p-prev)/prev*100).toFixed(1):0,trend=h[0]?Math.round((p-h[0])/h[0]*100):0;
    const ask=sign=>async()=>{const q=Number(prompt((sign>0?'Buy':'Sell')+' how many '+s+' shares?'));if(Number.isInteger(q)&&q>0&&q<=10000)await trade(s,sign*q)};
    stocks.append(card(el('b','',name+' ('+s+')  $'+p),el('small','',sector+' · last move '+ch+'% · you own '+(hold[s]||0)),chart(h),
     el('small','','High $'+Math.max(...h)+' · Low $'+Math.min(...h)+' · Trend '+trend+'%'),el('small','',!p?'Report: bankrupt, shares are worthless.':trend>20?'Report: strong growth, but the price may be stretched.':trend<-20?'Report: in trouble and at risk of collapse.':'Report: steady for now.'),
@@ -447,6 +454,86 @@ async function economyPanel(){
  main.append(el('b','','Businesses'),...b.docs.map(d=>{const z=d.data();return card(el('small','',z.name+' ('+z.type+')'+(z.npc?', NPC':', player')+': $'+z.cash+', level '+z.level+', '+z.staff+' staff'))}),
   el('b','','Suspicious activity'),...c.docs.map(d=>card(el('small','',d.data().text))));
 }
+// NPC social life: posts, likes, follows
+const POSTS=['another day, another win','anyone else into {h}?','cant stop thinking about {h} lately','quiet night in','big plans coming soon','who wants to talk {h}?','market looking wild today','rough week ngl'];
+async function npcSocial(){
+ const ids=Object.keys(npcs).filter(i=>npcs[i].db&&npcs[i].active!==false&&awake(npcs[i]));if(!ids.length)return;
+ const id=pick(ids),n=npcs[id],roll=Math.random();
+ const follow=async to=>{const f=n.db.doc('follows/'+id+'_'+to);if((await n.db.collection('follows').where('from','==',id).get()).docs.some(d=>d.data().to===to))return false;await f.set({from:id,to});return true};
+ if(roll<.3)await n.db.collection('posts').add({uid:id,name:n.name,text:pick(POSTS).replace('{h}',n.hobby||'music'),img:'',likes:[],at:FV.serverTimestamp()});
+ else if(roll<.65){const p=(await n.db.collection('posts').orderBy('at','desc').limit(10).get()).docs.filter(d=>d.data().uid!==id&&!d.data().likes.includes(id));
+  if(p.length)await pick(p).ref.update({likes:FV.arrayUnion(id)})}
+ else if(ids.length>1)await follow(pick(ids.filter(x=>x!==id)));
+ // NPCs rarely follow a player, and only one who posts
+ if(Math.random()<.02){const p=(await db.collection('posts').orderBy('at','desc').limit(30).get()).docs.map(d=>d.data().uid).filter(u=>!npcs[u]);
+  if(p.length&&Math.random()<.3){const to=pick(p);if(await follow(to))await n.db.collection('notes').add({to,from:id,name:n.name,type:'follow',at:FV.serverTimestamp()})}}
+}
+// banks: players send requests, the owner phone decides, so nobody can edit their own money
+const BANKS={'Vault Bank':{loan:.1,save:.01,limit:1},'Nova Credit':{loan:.2,save:.005,limit:2},'Iron Trust':{loan:.06,save:.02,limit:.5}};
+const DAY=864e5,fresh=()=>({bank:'Vault Bank',savings:0,debt:0,due:0,score:600,log:[],at:Date.now()});
+async function serve(ref){
+ await db.runTransaction(async t=>{const r=(await t.get(ref)).data();if(!r)return;
+  const mk=(await t.get(db.doc('market/main'))).data(),ur=db.doc('users/'+r.uid),br=db.doc('bank/'+r.uid),u=(await t.get(ur)).data(),bs=await t.get(br),b=bs.exists?bs.data():fresh(),x=r.amount,B=BANKS[b.bank];
+  let cash=u.balance,msg='Declined';
+  if(u.frozen)msg='Declined: account restricted';
+  else if(r.type==='deposit'&&x<=cash){cash-=x;b.savings+=x;msg='Deposited $'+x}
+  else if(r.type==='withdraw'&&x<=b.savings){cash+=x;b.savings-=x;msg='Withdrew $'+x}
+  else if(r.type==='loan'){const max=Math.floor((b.score-300)*10*B.limit);
+   if(b.debt)msg='Loan declined: repay your current loan first';else if(b.score<500||x>max)msg='Loan declined: your limit is $'+(b.score<500?0:max);
+   else{cash+=x;b.debt=Math.ceil(x*(1+B.loan));b.due=Date.now()+DAY;msg='Loan approved: repay $'+b.debt+' within 24 hours'}}
+  else if(r.type==='repay'&&b.debt){const p=Math.min(x,cash,b.debt);cash-=p;b.debt-=p;msg='Repaid $'+p;if(!b.debt){b.score=Math.min(850,b.score+(Date.now()<b.due?30:5));b.due=0}}
+  else if(r.type==='switch'&&BANKS[r.bank]&&!b.debt&&!b.savings){b.bank=r.bank;msg='Moved to '+r.bank}
+  else if(r.type==='buyprop'||r.type==='sellprop'){const i=x-1,P=PROPS[i];b.props=b.props||[];
+   if(P){const price=Math.round(P[2]*(mk?.prop||1));if(r.type==='buyprop'&&price<=cash){cash-=price;b.props.push(i);msg='Bought '+P[0]+' for $'+price}
+    else if(r.type==='sellprop'&&b.props.includes(i)){b.props.splice(b.props.indexOf(i),1);const got=Math.floor(price*.95);cash+=got;msg='Sold '+P[0]+' for $'+got}}}
+  b.log=[msg,...b.log].slice(0,20);t.set(br,b);t.update(ur,{balance:cash});t.delete(ref)});
+}
+async function bankDay(){
+ for(const d of (await db.collection('bank').get()).docs){const b=d.data();if(Date.now()-b.at<DAY)continue;
+  b.savings+=Math.floor(b.savings*BANKS[b.bank].save);
+  if(b.debt&&Date.now()>b.due){const take=Math.min(b.savings,b.debt);b.savings-=take;b.debt=Math.ceil((b.debt-take)*1.05);b.score=Math.max(300,b.score-60);b.log=['Missed payment: penalty applied',...b.log].slice(0,20)}
+  for(const i of b.props||[]){const [n,,,rent,upkeep]=PROPS[i],repair=Math.random()<.08?upkeep*6:0;b.savings=Math.max(0,b.savings+(Math.random()<.15?0:rent)-upkeep-repair);if(repair)b.log=[n+' needed repairs: $'+repair,...b.log].slice(0,20)}
+  b.at=Date.now();await d.ref.set(b)}
+}
+function bankPage(){
+ page('me','Bank');const box=card(),log=el('div','','');log.style.cssText='display:grid;gap:8px';main.append(box,log);
+ const ask=(type,extra={})=>async()=>{let amount=1;if(type!=='switch'){amount=Number(prompt('Amount'));if(!Number.isInteger(amount)||amount<1)return}
+  await db.collection('requests').add({uid:me,type,amount,...extra});alert('Sent to the bank. It answers while the owner is online.')};
+ watch(db.doc('bank/'+me),d=>{const b=d.data()||fresh();box.textContent='';
+  box.append(el('b','',b.bank),el('div','money','$'+b.savings),el('small','','Savings. Wallet money works as your current account.'),
+   el('small','','Credit score '+b.score+' · Owed $'+b.debt+(b.due?' · due '+new Date(b.due).toLocaleString():'')),
+   row(button('Deposit',ask('deposit')),button('Withdraw',ask('withdraw')),button('Apply for loan',ask('loan')),button('Repay',ask('repay'))),
+   el('small','','Change bank (needs no savings or debt):'),row(...Object.entries(BANKS).map(([n,v])=>button(n+' · loan '+v.loan*100+'%',ask('switch',{bank:n})))));
+  log.textContent='';log.append(el('b','','Statement'),...(b.log.length?b.log.map(l=>card(el('small','',l))):[el('small','','No transactions yet.')]))});
+}
+// crypto and currencies trade like shares, so the same database rules protect them
+'Bytecoin BYTE 900 .11|Etheria ETHA 400 .12|Doge Star DSTR 25 .2|Solari SOLA 150 .14|Ripplet RPLT 60 .13|Cardon CRDN 45 .13|Lumen LUMN 80 .15|Quantix QNTX 250 .16|Froggy FROG 20 .25|Vaultium VLTM 500 .09'.split('|').forEach(x=>{const [n,s,p,v]=x.split(/ (?=[A-Z]{4} )| (?=[\d.])/);STOCKS[s]=[n,'Crypto',+p,+v]});
+Object.assign(STOCKS,{ARDN:['Arden crown','Currency of Arden',100,.01],KOVA:['Kova mark','Currency of Kova',140,.015],SOLM:['Solmar peso','Currency of Solmar',50,.03]});
+const PROPS=[['Small apartment','Old Town',5000,40,10],['Luxury apartment','Harbour',40000,300,80],['House','Green Hills',90000,600,150],['Mansion','Star Coast',900000,4000,2000],['Office building','Central',400000,3500,900],['Shopping centre','Northgate',2500000,22000,7000],['Commercial unit','Market Row',150000,1400,350]];
+function newsPage(){
+ page('me','World news');
+ watch(db.doc('market/main'),d=>{main.textContent='';const n=d.data()?.news||[];if(!n.length)empty('No news yet.');
+  n.forEach(t=>main.append(card(el('small','',/COLLAPSE|crash/i.test(t)?'CRISIS':/Consumer|rates|Stimulus/.test(t)?'ECONOMY':'COMPANIES'),el('b','',t))))});
+}
+function propertyPage(){
+ page('me','Properties');let m=1,b={};const box=el('div','','');box.style.cssText='display:grid;gap:10px';main.append(box);
+ const send=(type,i)=>async()=>{await db.collection('requests').add({uid:me,type,amount:i+1});alert('Request sent. It completes while the owner is online.')};
+ const draw=()=>{box.textContent='';PROPS.forEach(([n,place,base,rent,upkeep],i)=>{const own=(b.props||[]).filter(x=>x===i).length,price=Math.round(base*m);
+  box.append(card(el('b','',n+' · '+place),el('div','money','$'+price),el('small','','Rent $'+rent+' · upkeep $'+upkeep+' per day · you own '+own),row(button('Buy',send('buyprop',i)),...(own?[button('Sell (5% fee)',send('sellprop',i))]:[]))))})};
+ watch(db.doc('market/main'),d=>{m=d.data()?.prop||1;draw()});watch(db.doc('bank/'+me),d=>{b=d.data()||{};draw()});
+}
+async function achievements(){
+ page('me','Achievements');
+ const [u,z,b,f,t]=await Promise.all([db.doc('users/'+me).get(),db.doc('biz/'+me).get(),db.doc('bank/'+me).get(),db.collection('follows').where('to','==',me).get(),db.collection('trades').where('uid','==',me).get()]);
+ const rich=u.data().balance+(b.data()?.savings||0);
+ [['First Thousand',rich,1000],['First Million',rich,1e6],['First Billion',rich,1e9],['Investor: 20 trades',t.size,20],['First Business',z.exists?1:0,1],['Business Empire: level 10',z.data()?.level||0,10],['Landlord: 3 properties',b.data()?.props?.length||0,3],['First 100 Followers',f.size,100],['Great credit: 750',b.data()?.score||600,750]]
+  .forEach(([n,have,need])=>{const bar=el('progress','','');bar.max=need;bar.value=Math.min(have,need);bar.style.width='100%';main.append(card(el('b','',(have>=need?'🏆 ':'🔒 ')+n),bar))});
+}
+function relations(){
+ page('me','Relationships');
+ watch(db.doc('rel/'+me),d=>{main.textContent='';const all=Object.entries(d.data()||{});if(!all.length)empty('Chat with people to build relationships.');
+  all.sort((a,b)=>b[1]-a[1]).forEach(([n,s])=>main.append(card(el('b','',n),el('small','',s<=-8?'Enemy (blocked you)':s<0?'Rival':s<3?'Stranger':s<10?'Acquaintance':s<25?'Friend':'Trusted friend'))))});
+}
 // social features
 let tabs=[],people={};
 const tabOff=()=>{tabs.forEach(f=>f());tabs=[]};
@@ -520,7 +607,7 @@ async function profile(uid,name){
  head.append(uid===me?row(
   button('Change photo',async()=>save({photo:await photo(200)})),
   button('Edit bio',async()=>{const b=prompt('Your bio',p.bio||'');if(b!==null)await save({bio:b.slice(0,160)})}),
-  button('Wallet',wallet),button('My business',business),
+  button('Wallet',wallet),button('My business',business),button('Bank',bankPage),button('News',newsPage),button('Properties',propertyPage),button('Achievements',achievements),button('Relationships',relations),
   button('Light / dark',()=>{const e=document.documentElement;e.dataset.theme=e.dataset.theme==='dark'?'light':'dark';try{localStorage.theme=e.dataset.theme}catch{}})
  ):row(button(mine?'Unfollow':'Follow',async()=>{if(mine)await f.delete();else{await f.set({from:me,to:uid});await note(uid,'follow')}await profile(uid,name)}),button('Message',()=>openChat(uid,name))));
  main.append(head);
