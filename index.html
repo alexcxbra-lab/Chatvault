@@ -228,9 +228,10 @@ async function reply(id,cid,c){
   text=pick(lines.filter(l=>!mem.said.includes(l)))||pick(lines)}
  mem.rel=(mem.rel||0)+(SCAM.test(t)?-4:m.amount?Math.min(5,1+m.amount/100):1);
  await db.doc('rel/'+uid).set({[n.name]:Math.round(mem.rel)},{merge:true});
+ if(aiKey()&&!amount)text=await aiReply(n,id,cid,info,mem,SCAM.test(t)).catch(e=>{console.warn(e);return ''})||text;
  mem.said=[...mem.said,text].slice(-3);
  await db.doc('npcs/'+id).set({trust:{[uid]:trust},mem:{[uid]:mem}},{merge:true});
- await sendAs(n.db,id,n.name,{id:cid,uid,name:c.names[uid]},typo(text),amount);
+ await sendAs(n.db,id,n.name,{id:cid,uid,name:c.names[uid]},aiKey()?text:typo(text),amount);
 }
 async function coldMessage(){
  const ids=Object.keys(npcs).filter(i=>npcs[i].db&&npcs[i].active!==false&&awake(npcs[i]));if(!ids.length)return;
@@ -269,7 +270,7 @@ async function panel(){
  main.textContent='';
  const num=el('input','','');num.type='number';num.min=1;num.max=10;num.value=3;
  const tier=el('select','','');tier.style.cssText='font:inherit;padding:10px;border-radius:12px';Object.keys(TIERS).forEach(t=>tier.append(new Option(t,t)));tier.value='working class';
- main.append(el('b','','World'),button('Businesses and suspicious activity',economyPanel),marketControls(),el('b','','Create NPCs'),card(tier,button('Randomly generate NPC',()=>generate(1,tier.value)),row(num,button('Generate many',()=>generate(Math.min(10,Math.max(1,parseInt(num.value)||1)),tier.value))),el('small','',bots.size+' NPCs. They only reply while this app is open on your phone.')));
+ main.append(el('b','','World'),button('AI replies: '+(aiKey()?'on':'set up'),async()=>{await aiSetup();await panel()}),button('Businesses and suspicious activity',economyPanel),marketControls(),el('b','','Create NPCs'),card(tier,button('Randomly generate NPC',()=>generate(1,tier.value)),row(num,button('Generate many',()=>generate(Math.min(10,Math.max(1,parseInt(num.value)||1)),tier.value))),el('small','',bots.size+' NPCs. They only reply while this app is open on your phone.')));
  const playerList=el('div','',''),botList=el('div','','');playerList.style.cssText=botList.style.cssText='display:grid;gap:8px';
  main.append(el('b','','Players'),playerList,el('b','','NPCs (tap one to manage)'),botList);
  users.forEach(d=>{const u=d.data(),id=d.id,n=bot[id];
@@ -440,8 +441,6 @@ const SCAM=/double|invest|guaranteed|prize|lottery|send me|urgent|password|givea
 // returns the NPC reply to a suspicious message
 async function scam(npcId,uid,name,info,mem){
  const u=(await db.doc('users/'+npcId).get()).data(),rich=u.balance>=1e6?4:u.balance>=60000?2:1;
- if(Date.now()-(mem.fooled||0)>864e5&&Math.random()<(MONEY[info.money]||.1)/rich){mem.fooled=Date.now();const amount=Math.min(500,Math.floor(u.balance*.05));
-  if(amount)return {text:'ok.. dont make me regret this',amount}}
  const ref=db.doc('users/'+uid),p=(await ref.get()).data(),tries=(p.tries||0)+1,caught=tries>=3&&Math.random()<.12;
  await ref.update({tries:caught?0:tries,rep:Math.max(0,(p.rep??100)-(caught?20:2)),...(caught?{frozen:true,until:Date.now()+6e5}:{})});
  await db.collection('cases').add({text:name+' tried a suspicious pitch on '+info.name+(caught?'. Bank owner froze the account for 10 minutes':''),at:Date.now()});
@@ -533,6 +532,29 @@ function relations(){
  page('me','Relationships');
  watch(db.doc('rel/'+me),d=>{main.textContent='';const all=Object.entries(d.data()||{});if(!all.length)empty('Chat with people to build relationships.');
   all.sort((a,b)=>b[1]-a[1]).forEach(([n,s])=>main.append(card(el('b','',n),el('small','',s<=-8?'Enemy (blocked you)':s<0?'Rival':s<3?'Stranger':s<10?'Acquaintance':s<25?'Friend':'Trusted friend'))))});
+}
+// AI replies: the key lives only on the owner's phone. The AI writes words, it never moves money.
+const aiKey=()=>{try{return localStorage.aiKey||''}catch{return ''}};
+async function askAI(system,contents){
+ const res=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{method:'POST',
+  headers:{'Content-Type':'application/json','x-goog-api-key':aiKey()},
+  body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents}),signal:AbortSignal.timeout(20000)});
+ const data=await res.json();
+ if(!res.ok)throw Error(data.error?.message||'AI request failed');
+ return (data.candidates?.[0]?.content?.parts||[]).filter(p=>!p.thought).map(p=>p.text||'').join('').trim().slice(0,600);
+}
+async function aiReply(n,id,cid,info,mem,suspicious){
+ const docs=(await n.db.collection('chats/'+cid+'/messages').orderBy('at').limitToLast(12).get()).docs.map(d=>d.data());
+ const contents=docs.map(m=>({role:m.from===id?'model':'user',parts:[{text:m.amount?'[sent $'+m.amount+' of play money]':m.text||'...'}]}));
+ return askAI(`You are ${n.full||n.name}, a fictional character in a play-money chat game. Personality: ${n.kind}. Bio: ${n.bio||'none'}. Main interest: ${n.hobby||'music'}. ${mem.nick?'The other person is called '+mem.nick+'. ':''}
+Reply like a normal person texting: short, casual, answer what was actually said. Keep it clean and suitable for teenagers. You cannot send, lend or promise money. Never insist you are a real human if someone sincerely asks. If someone seems upset or in danger, be kind and tell them to talk to someone they trust.${suspicious?' This message looks like a scam: refuse in your own style.':''}`,contents);
+}
+async function aiSetup(){
+ const key=prompt('Paste your Gemini API key. Leave empty to turn AI off. It is saved only on this phone.',aiKey());
+ if(key===null)return;
+ localStorage.aiKey=key.trim();
+ if(!key.trim())return alert('AI replies are off');
+ alert('AI works. Test reply: '+await askAI('Reply in five words or fewer.',[{role:'user',parts:[{text:'hey'}]}]));
 }
 // social features
 let tabs=[],people={};
